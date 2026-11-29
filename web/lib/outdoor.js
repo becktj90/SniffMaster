@@ -31,19 +31,39 @@ async function getJson(url, fetchImpl, ms = 6000) {
 /** Open-Meteo pollen grains/m³ → coarse level (matches EAN-style bands loosely). */
 export function pollenLevel(grains) {
   if (!Number.isFinite(grains)) return null;
+  if (grains <= 0) return "None";
   if (grains < 10) return "Low";
   if (grains < 50) return "Moderate";
   if (grains < 200) return "High";
   return "Very high";
 }
 
+/**
+ * Open-Meteo pollen grains/m³ → 0–5 Universal Pollen Index value, matching
+ * the pollenLevel bands above (Low 2, Moderate 3, High 4, Very high 5) so the
+ * dashboard bars and the pollen alert rule read the same number the Google
+ * path reports. Zero measured grains is 0 (none), not 1.
+ */
+export function pollenValue(grains) {
+  if (!Number.isFinite(grains)) return null;
+  if (grains <= 0) return 0;
+  if (grains < 10) return 2;
+  if (grains < 50) return 3;
+  if (grains < 200) return 4;
+  return 5;
+}
+
 export function parseOpenMeteoPollen(current) {
   if (!current) return null;
-  const items = POLLEN_FIELDS.map((f) => ({
-    code: f.replace("_pollen", "").toUpperCase(),
-    name: f.replace("_pollen", "").replace(/^./, (c) => c.toUpperCase()),
-    grains: n(current[f]),
-  })).filter((i) => i.grains !== null);
+  const items = POLLEN_FIELDS.map((f) => {
+    const grains = n(current[f]);
+    return {
+      code: f.replace("_pollen", "").toUpperCase(),
+      name: f.replace("_pollen", "").replace(/^./, (c) => c.toUpperCase()),
+      grains,
+      value: pollenValue(grains),
+    };
+  }).filter((i) => i.grains !== null);
   if (!items.length) return null;
   items.forEach((i) => (i.category = pollenLevel(i.grains)));
   return {

@@ -19,6 +19,7 @@
 import crypto from "node:crypto";
 import {
   getHistory,
+  getHomeSeries,
   getDailySummary,
   putDailySummary,
   getDailySummaryHistory,
@@ -212,6 +213,40 @@ function gasLabel(ohms) {
   return `${Math.round(ohms)} ohm`;
 }
 
+/** Compact series point ({t, rh, tc, co2, iaq}) → reading shape for buildSummary. */
+function compactToReading(p) {
+  const t = Number(p?.t);
+  if (!Number.isFinite(t)) return null;
+  const reading = { receivedAt: t };
+  if (Number.isFinite(Number(p?.rh))) reading.humidity = Number(p.rh);
+  if (Number.isFinite(Number(p?.tc))) reading.tempC = Number(p.tc);
+  if (Number.isFinite(Number(p?.co2))) reading.co2 = Number(p.co2);
+  if (Number.isFinite(Number(p?.iaq))) reading.iaq = Number(p.iaq);
+  if (Number.isFinite(Number(p?.pm25))) reading.pm25 = Number(p.pm25);
+  return reading;
+}
+
+/**
+ * Merge the coarse (7d @10min) + fine (26h @1min) compact series with the
+ * legacy snapshot buffer into one newest-first reading list for the summary.
+ * Compact points carry no gasR/pressHpa, so legacy rows (full snapshots)
+ * win on the same minute and keep gas/pressure on hand for the last ~6 h.
+ * Later lists win on the same minute.
+ */
+export function mergeSummaryReadings(coarse = [], fine = [], history = []) {
+  const byMinute = new Map();
+  const put = (reading) => {
+    if (!reading) return;
+    const t = Number(reading.receivedAt);
+    if (!Number.isFinite(t)) return;
+    byMinute.set(Math.round(t / 60000), reading);
+  };
+  for (const p of coarse || []) put(compactToReading(p));
+  for (const p of fine || []) put(compactToReading(p));
+  for (const r of history || []) put(r);
+  return [...byMinute.values()].sort((a, b) => b.receivedAt - a.receivedAt);
+}
+
 function buildSummary(history, thresholds = THRESHOLDS, environmentType = "industrial") {
   const T = thresholds || THRESHOLDS;
   const env = normalizeEnvironmentType(environmentType);
@@ -223,6 +258,15 @@ function buildSummary(history, thresholds = THRESHOLDS, environmentType = "indus
     return Number.isFinite(r.receivedAt) && now - r.receivedAt <= DAY_MS;
   });
   const readings = window.map(normalizeReading);
+
+  // windowHours is the span actually on hand, not the 24 h searched for:
+  // the legacy buffer alone only holds ~6 h, so a summary built from it was
+  // overnight-only while labelled 24 h. With the coarse series merged in, a
+  // full day on hand reads 24 again; a partial day reads what it is.
+  const oldest = readings.reduce((m, r) => Math.min(m, r.receivedAt), Infinity);
+  const windowHours = readings.length
+    ? Math.round(Math.min(24, (now - oldest) / 3600000) * 10) / 10
+    : 0;
 
   const temp = stats(readings.map((r) => r.tempC));
   const humidity = stats(readings.map((r) => r.humidity));
@@ -273,7 +317,7 @@ function buildSummary(history, thresholds = THRESHOLDS, environmentType = "indus
   }
 
   return {
-    windowHours: 24,
+    windowHours,
     sampleCount: readings.length,
     temp,
     humidity,
@@ -621,15 +665,16 @@ export default async function handler(req, res) {
       }
     }
 
-    const [history, prevSummaries, storedSettings] = await Promise.all([
-      getHistory(24 * 60), // 24h at the 1-minute post interval; buildSummary filters to a day
+    const [{ coarse, fine }, history, prevSummaries, storedSettings] = await Promise.all([
+      getHomeSeries(), // coarse 7d @10min + fine 26h @1min; getHistory alone caps at 6h
+      getHistory(24 * 60), // legacy snapshot buffer (carries gasR/pressHpa the compact series drops)
       getDailySummaryHistory(14), // prior days' summaries → % vs norm
       getSettings().catch(() => ({})), // owner-adjusted alarm limits
     ]);
     const baseline = buildBaseline(prevSummaries);
     const thresholds = getEffectiveThresholds(storedSettings);
     const environmentType = getEffectiveEnvironmentType(storedSettings);
-    const summary = buildSummary(history, thresholds, environmentType);
+    const summary = buildSummary(mergeSummaryReadings(coarse, fine, history), thresholds, environmentType);
 
     // Launch schedule and site outlook are enrichment — never let either
     // block the report. fetchLc36Outlook returns null on failure by design.

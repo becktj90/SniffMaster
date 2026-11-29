@@ -167,7 +167,7 @@
     // ── Allergens & biological ─────────────────────────────────────────
     h.push('<section class="hm-card" id="hm-allergens"><div class="hm-card-head"><span>Allergens &amp; Biologicals</span>' + badge("estimated") + "</div>");
     h.push(meter("Pet dander (cats / dogs)", pet.index, pet.level, pet.index == null ? "No pet-related signals yet." : "Confidence: " + pet.confidence + " — " + (pet.basis || []).map(function (b) { return b.label; }).join(", ")));
-    h.push(meter("Mold growth risk", (bio.mold || {}).pct, (bio.mold || {}).category, exposureDetail("Hours ≥60% RH: " + fmt((bio.mold || {}).hoursRh60, 1) + " · ≥70%: " + fmt((bio.mold || {}).hoursRh70, 1), bio.mold)));
+    h.push(meter("Mold growth risk", (bio.mold || {}).pct, (bio.mold || {}).category, exposureDetail("Hours ≥65% RH: " + fmt((bio.mold || {}).hoursRh65, 1) + " · ≥70%: " + fmt((bio.mold || {}).hoursRh70, 1), bio.mold)));
     h.push(meter("Dust-mite habitat", (bio.dustMite || {}).pct, (bio.dustMite || {}).category, exposureDetail("Hours ≥65% RH: " + fmt((bio.dustMite || {}).hoursRh65, 1), bio.dustMite)));
     h.push(meter("Dry-air irritation", (bio.dryAir || {}).pct, (bio.dryAir || {}).category, "Below ~30% RH dries eyes, throat and skin."));
     h.push('<div class="hm-note">' + esc(pet.note || "") + "</div>");

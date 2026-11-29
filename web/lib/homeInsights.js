@@ -461,7 +461,7 @@ export function allergyOutlook(metrics, triggers, smell = null, severities = {})
         key,
         "Mold",
         musty ? Math.max(r, 3) : r,
-        `Growth exposure ${d.pct}% from ${d.hoursRh60}h at ≥60% RH in 72h${musty ? "; the room also smells musty right now" : ""}.`,
+        `Growth exposure ${d.pct}%${Number.isFinite(d.hoursRh65) ? ` from ${d.hoursRh65}h at ≥65% RH in 72h` : ""}${musty ? "; the room also smells musty right now" : ""}.`,
         "Dry the room below 55% RH and look for leaks, window condensation and damp corners.",
         d.windowComplete === false ? "low" : "medium"
       );

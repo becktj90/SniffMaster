@@ -49,6 +49,21 @@ test("an alert fires once, stays quiet while tripped, re-arms after clearing", (
   assert.equal(r.sends.length, 1, "re-arms after clearing");
 });
 
+test("mold and dust-mite alert defaults stay at 60 on the recalibrated scale", () => {
+  assert.equal(RULES.mold.def, 60);
+  assert.equal(RULES.dustMite.def, 60);
+  // an ordinary Florida week (new mold ~3, dust-mite 55) must not fire
+  // the moment someone re-subscribes
+  const sub = { id: "d", verified: true, rules: { mold: 60, dustMite: 60 }, state: {} };
+  const quiet = alertContext({}, { biological: { mold: { pct: 3 }, dustMite: { pct: 55 } } });
+  assert.equal(decideSubscriberAlerts([sub], quiet, 1_000).sends.length, 0);
+  // but genuinely sustained damp still trips the mold rule at 60
+  const high = alertContext({}, { biological: { mold: { pct: 80 }, dustMite: { pct: 55 } } });
+  const r = decideSubscriberAlerts([sub], high, 1_000);
+  assert.equal(r.sends.length, 1);
+  assert.deepEqual(r.sends[0].tripped.map((x) => x.key), ["mold"]);
+});
+
 test("unverified subscribers and missing readings never alert", () => {
   const r = decideSubscriberAlerts([{ id: "b", verified: false, rules: { co2: 600 } }], alertContext({ co2: 2000 }));
   assert.equal(r.sends.length, 0);

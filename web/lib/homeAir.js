@@ -196,15 +196,19 @@ export function hoursAtOrAboveRh(history, threshold, windowH, now = Date.now()) 
 const band = (v, edges, labels) => labels[edges.findIndex((e) => v < e) === -1 ? labels.length - 1 : edges.findIndex((e) => v < e)];
 
 /**
- * Mold-growth exposure (0–100). Mold needs sustained high humidity: ~60%+ RH
- * slowly, 70%+ much faster. Hours at ≥60% count once, hours at ≥70% count
- * again (so 70%+ weighs double), over the last 72 h; 36 weighted-hours = 100.
- * A very damp reading right now sets a floor so a first spike is not hidden.
+ * Mold-growth exposure (0–100). Mold needs sustained high humidity: ~65%+ RH
+ * slowly, 70%+ much faster. Hours at ≥65% count once, hours at ≥70% count
+ * again (so 70%+ weighs double), over the last 72 h; 72 weighted-hours = 100.
+ * Hours at 60–65% do not count: in a humid climate that band is ordinary
+ * indoor air, not a mold emergency (a house at 60–65% for 3 days used to
+ * read 100% Severe). A very damp reading right now sets a floor so a first
+ * spike is not hidden.
  */
 export function moldRisk(history, current, now = Date.now()) {
   const h60 = hoursAtOrAboveRh(history, 60, 72, now);
+  const h65 = hoursAtOrAboveRh(history, 65, 72, now);
   const h70 = hoursAtOrAboveRh(history, 70, 72, now);
-  let pct = clamp(((h60 + h70) / 36) * 100, 0, 100);
+  let pct = clamp(((h65 + h70) / 72) * 100, 0, 100);
   const rh = num(current?.humidity);
   if (Number.isFinite(rh)) pct = Math.max(pct, interp(rh, [[65, 0], [75, 35], [85, 60]]));
   pct = Math.round(pct);
@@ -213,6 +217,7 @@ export function moldRisk(history, current, now = Date.now()) {
     pct,
     category: band(pct, [25, 50, 75], ["Low", "Moderate", "High", "Severe"]),
     hoursRh60: Math.round(h60 * 10) / 10,
+    hoursRh65: Math.round(h65 * 10) / 10,
     hoursRh70: Math.round(h70 * 10) / 10,
     windowHours: 72,
     coverageHours: covered,
