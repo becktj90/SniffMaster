@@ -5,7 +5,7 @@ import { fetchGooglePollen, parseGooglePollen, monthlyCap } from "../lib/pollen.
 import { parseOpenMeteoPollen } from "../lib/outdoor.js";
 import { startLocalStore, sql } from "./localStore.mjs";
 import { shouldSampleCoarse, HOME_COARSE_STEP_MS, MAX_HOME_COARSE, MAX_HISTORY } from "../lib/store.js";
-import { buildSummary, reportFallbackText, composeReportSms } from "../api/daily-summary.js";
+import { buildSummary, mergeSummaryReadings, reportFallbackText, composeReportSms } from "../api/daily-summary.js";
 
 const now = Date.now();
 const hist = (rh, n = 432) => Array.from({ length: n }, (_, i) => ({ receivedAt: now - i * 600000, humidity: rh, tempF: 73 }));
@@ -39,12 +39,13 @@ test("home history retention covers the windows the dashboard claims", () => {
 test("mold window matches the samples on hand, including 1-minute posts", () => {
   const full = h.moldRisk(hist(65), { humidity: 65 }, now);
   assert.equal(full.pct, 100);
+  assert.equal(full.hoursRh65, 72);
   assert.equal(full.windowComplete, true);
   assert.ok(full.coverageHours > 70);
 
   const minutes = Array.from({ length: 432 }, (_, i) => ({ receivedAt: now - i * 60000, humidity: 65, tempF: 73 }));
   const short = h.moldRisk(minutes, { humidity: 65 }, now);
-  assert.equal(short.pct, 20);
+  assert.equal(short.pct, 10); // (7.2 weighted hours / 72) * 100
   assert.equal(short.windowComplete, false);
   assert.ok(short.coverageHours > 7 && short.coverageHours < 8);
 
@@ -54,6 +55,28 @@ test("mold window matches the samples on hand, including 1-minute posts", () => 
   assert.equal(viaCompact.windowComplete, false);
   const summary = h.buildHomeMetrics({ humidity: 65, tempF: 73, iaq: 40, co2: 600 }, minutes, { now });
   assert.match(summary.visitor.notes.join(" "), /still filling in/);
+});
+
+test("mold risk: 60–65% RH does not count — ordinary Florida air, not a mold emergency", () => {
+  const band62 = h.moldRisk(hist(62), { humidity: 62 }, now); // 432 samples @10 min = 72 h
+  assert.equal(band62.pct, 0);
+  assert.equal(band62.hoursRh65, 0);
+  assert.equal(band62.hoursRh60, 72);
+});
+
+test("mold risk: half a damp window is half the scale; 70% counts twice", () => {
+  const halfWeek = Array.from({ length: 432 }, (_, i) => ({
+    receivedAt: now - i * 600000, // 10-minute spacing, 72 h
+    humidity: i < 216 ? 65 : 55, // most recent 36 h damp, older 36 h dry
+    tempF: 73,
+  }));
+  const half = h.moldRisk(halfWeek, { humidity: 55 }, now);
+  assert.equal(half.pct, 50);
+  assert.equal(half.hoursRh65, 36);
+  const damp70 = h.moldRisk(hist(70, 216), { humidity: 70 }, now); // 216 samples @10 min = 36 h
+  assert.equal(damp70.pct, 100); // (36 + 36) / 72
+  assert.equal(damp70.hoursRh65, 36);
+  assert.equal(damp70.hoursRh70, 36);
 });
 
 test("dust-mite window covers 7 days of 10-minute samples", () => {
@@ -78,6 +101,32 @@ test("home morning report uses home wording and skips the launch line", async ()
   const sms = await composeReportSms(summary, [{ name: "Falcon 9", t0: new Date(now).toISOString() }]);
   assert.doesNotMatch(sms.smsText, /Cape/);
   assert.match(sms.smsText, /home|house/i);
+});
+
+test("morning summary merges the coarse 7d series and labels the real window", () => {
+  // 144 points @10 min = 1430 min (23.8 h) on hand; the window label follows
+  // the data, not a hard-coded 24 — a 145th point exactly 24 h back would sit
+  // on the filter boundary and flip with test-run milliseconds.
+  const coarse = Array.from({ length: 144 }, (_, i) => ({ t: now - i * 600000, rh: 50, tc: 22 }));
+  const merged = mergeSummaryReadings(coarse, [], []);
+  const summary = buildSummary(merged, undefined, "home");
+  assert.equal(summary.sampleCount, 144);
+  assert.equal(summary.windowHours, 23.8);
+  // a short legacy-only history no longer pretends to be 24 h
+  const short = buildSummary(Array.from({ length: 4 }, (_, i) => ({ receivedAt: now - i * 60000, humidity: 48, tempC: 22 })), undefined, "home");
+  assert.ok(short.windowHours < 1);
+});
+
+test("mergeSummaryReadings dedupes by minute; freshest full row wins", () => {
+  const coarse = [{ t: now - 600000, rh: 50, tc: 22 }];
+  const fine = [{ t: now - 600000, rh: 51, tc: 22 }];
+  const history = [{ receivedAt: now - 600000, humidity: 52, tempC: 22, gasR: 90000, pressHpa: 1013 }];
+  const merged = mergeSummaryReadings(coarse, fine, history);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].humidity, 52); // legacy snapshot wins, keeps gasR
+  assert.equal(merged[0].gasR, 90000);
+  const newestFirst = mergeSummaryReadings([{ t: now - 1200000, rh: 50, tc: 22 }, { t: now, rh: 51, tc: 22 }], [], []);
+  assert.ok(newestFirst[0].receivedAt > newestFirst[1].receivedAt);
 });
 
 test("data gaps are not counted as damp time", () => {
@@ -185,6 +234,17 @@ test("pollen parsing + default cap", () => {
   assert.equal(parseGooglePollen({}), null);
   assert.equal(parseOpenMeteoPollen({ grass_pollen: 120, birch_pollen: null }).plants[0].category, "High");
   assert.equal(parseOpenMeteoPollen({ grass_pollen: null }), null);
+});
+
+test("Open-Meteo pollen gets a 0–5 value so bars and alerts read it", () => {
+  const parsed = parseOpenMeteoPollen({ alder_pollen: 0, grass_pollen: 5, birch_pollen: 30, ragweed_pollen: 120, mugwort_pollen: 300 });
+  const byCode = Object.fromEntries(parsed.plants.map((p) => [p.code, p]));
+  assert.equal(byCode.ALDER.value, 0);
+  assert.equal(byCode.ALDER.category, "None");
+  assert.equal(byCode.GRASS.value, 2); // 5 gr/m³ → Low
+  assert.equal(byCode.BIRCH.value, 3); // 30 → Moderate
+  assert.equal(byCode.RAGWEED.value, 4); // 120 → High
+  assert.equal(byCode.MUGWORT.value, 5); // 300 → Very high
 });
 
 test("e2e: /api/home-stats against local Turso + stubbed network", async () => {

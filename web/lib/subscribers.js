@@ -39,6 +39,12 @@ const BREVO_URL = "https://api.brevo.com/v3/smtp/email";
  */
 export const RULES = {
   pet:        { easy: 1, label: "Pet allergens", hint: "Message me when pet dander is higher than usual.", unit: "/100", dir: "above", def: 50, min: 10, max: 100, get: (c) => c.petIndex, say: (v) => `Pet allergens are at ${Math.round(v)} out of 100, which is higher than usual.` },
+  // Mold/dust-mite defaults stay at 60 (the "High" band) after the Nov 2026
+  // mold recalibration (≥65% hours, 72 h denominator): the old scale read
+  // 100 for an ordinary Florida week, so 60 would have fired the moment
+  // anyone re-subscribed; on the new scale that same week reads ~3, and 60
+  // now needs ~43 weighted hours ≥65% RH in 3 days — genuinely sustained
+  // damp, not background humidity. Dust-mite (55 that week) is unchanged.
   mold:       { easy: 2, label: "Mold risk", hint: "Message me when the house has been damp enough for mold.", unit: "", dir: "above", def: 60, min: 20, max: 100, get: (c) => c.moldPct, say: (v) => `Mold risk is ${Math.round(v)} out of 100, which is higher than usual.` },
   dustMite:   { easy: 3, label: "Dust mites", hint: "Message me when the air has favored dust mites.", unit: "", dir: "above", def: 60, min: 20, max: 100, get: (c) => c.dustMitePct, say: (v) => `Dust-mite risk is ${Math.round(v)} out of 100, which is higher than usual.` },
   pollen:     { easy: 4, label: "Outdoor pollen", hint: "Message me when pollen outside is moderate or worse.", unit: "/5", dir: "above", def: 3, min: 1, max: 5, get: (c) => c.pollenIndex, say: (v) => `Outdoor pollen is ${Number(v).toFixed(0)} out of 5, which is moderate or worse.` },
