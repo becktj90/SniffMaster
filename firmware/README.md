@@ -21,6 +21,18 @@ An OLED health check re-initialises the panel (with I²C bus recovery) if it sto
 
 The buzzer is used only for hazardous air: smoke/gas score ≥ 40, IAQ ≥ 250, or CO₂ estimate ≥ 2500 ppm, with hysteresis. It repeats every minute while the hazard lasts; a tap mutes it.
 
+## Apple Home and Muse
+
+`src/home_link.cpp` runs HomeKit ([HomeSpan](https://github.com/HomeSpan/HomeSpan) 1.9.1, port 1201) in its own low-priority task, and serves the current readings as read-only JSON at `http://sniffmaster.local/air`. Build with `-DSM_HOMEKIT=0` to leave both out.
+
+- **Pair:** tap to the Apple Home card (after Network). In the Home app, choose Add Accessory and scan the QR code or type the eight digits. Each device makes its own code, and hides it once paired. Apple Home will say the accessory is uncertified.
+- **Shown in Apple Home:** air quality, CO₂ (an estimate), temperature, humidity. There is no smoke or gas alarm, because this is not a certified detector.
+- **Muse:** with a Muse Home Link on the same network, paste `muse/gadget-sniffmaster/SKILL.md` into Muse's chat.
+- **Wi-Fi:** `net::maintainWiFi()` owns the connection. HomeSpan is polled only while it is up, because it would otherwise start its own attempts.
+- **Privacy:** anyone on the network can read `/air`. It holds no location, network name or keys.
+
+Host test: `g++ -std=c++17 -I firmware/include firmware/test/home_link_test.cpp -o /tmp/home_link_test && /tmp/home_link_test`
+
 ## Secrets
 
 Copy `include/secrets.h.example` → `include/secrets.h` (Wi-Fi, `OPENAI_API_KEY`, `OPENAI_MODEL`) and `include/web_dashboard_config.h.example` → `include/web_dashboard_config.h`. Both are gitignored. With no OpenAI key, the summary card shows the dashboard's headline instead.
