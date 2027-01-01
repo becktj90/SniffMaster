@@ -1,5 +1,5 @@
 /***********************************************************
-  SniffMaster Pro v5.0 — BSEC2 + SmellNet + Web Portal
+  SniffMaster Pro v5.1 — BSEC2 + SmellNet + Web Portal
   Hardware:
     - Seeed XIAO ESP32-C3 on Expansion Board
     - BME688 on Grove I2C (addr 0x76)
@@ -48,6 +48,10 @@
 #include "smellnet_model_data.h"
 #include "smellnet_inference.h"
 #include "home_sensors.h"           // optional SM_HOME_SENSORS add-ons
+#include "home_link.h"              // Apple Home + local JSON page for Muse
+#if SM_HOMEKIT
+#include <qrcode.h>
+#endif
 
 // ══════════════════════════════════════════════════════════════
 // Hardware
@@ -427,6 +431,7 @@ struct LockGuard {
 // main → net: latest telemetry for the portal
 struct Telemetry {
   bool    valid;
+  uint32_t sampleMs;              // millis() of this sample
   float   voc, iaq, staticIaq, co2, tempF, hum, pressHpa, gasR, compGas, gasPct, dVoc;
   uint8_t iaqAcc;
   bool    calReady;
@@ -1588,6 +1593,40 @@ static void cardNetwork(const NetStatus& n) {
 }
 
 
+#if SM_HOMEKIT
+// Pairing QR (dark on light, so the lit panel is the quiet zone) beside the
+// same code in digits. Once paired, the code is no longer shown.
+static void cardHomeKit(const NetStatus& n) {
+  const HomeLinkStatus h = homeLinkStatus();
+  if (!h.ready || h.paired) {
+    drawHeader("Apple Home");
+    display.setCursor(0, 18);
+    display.print(h.paired ? F("Paired") : F("Starting..."));
+    if (n.connected) {
+      display.setCursor(0, 34); display.print(F("Local readings:"));
+      display.setCursor(0, 46); display.print(n.ip); display.print(F("/air"));
+    }
+    return;
+  }
+  QRCode qr;
+  uint8_t modules[64];   // version 1 needs 56 bytes
+  if (qrcode_initText(&qr, modules, 1, ECC_LOW, h.payload) == 0) {
+    display.fillRect(0, 0, 64, 64, SSD1306_WHITE);
+    for (uint8_t y = 0; y < qr.size; y++)
+      for (uint8_t x = 0; x < qr.size; x++)
+        if (qrcode_getModule(&qr, x, y)) display.fillRect(11 + x * 2, 11 + y * 2, 2, 2, SSD1306_BLACK);
+  }
+  char half[5];
+  display.setCursor(70, 2);  display.print(F("Apple"));
+  display.setCursor(70, 12); display.print(F("Home code"));
+  display.setTextSize(2);
+  strlcpy(half, h.code, sizeof(half));
+  display.setCursor(72, 27); display.print(half);
+  display.setCursor(72, 46); display.print(h.code + 4);
+  display.setTextSize(1);
+}
+#endif
+
 // ── Retro wall deck ────────────────────────────────────────────
 // Four glanceable cards for a wall. Outline ticks and a dotted rule only:
 // a solid white header ghosts on this SSD1306. A blinking lamp and one
@@ -1828,7 +1867,11 @@ static void cardWallSky(const NetStatus& n) {
 enum CardId : uint8_t {
   C_WALL_BRIDGE, C_WALL_TRACE, C_WALL_ODOR, C_WALL_SKY,
   C_HOME, C_IAQ, C_VOC, C_CO2, C_TEMP, C_HUM, C_PRESS, C_ODORS,
-  C_ALLERGEN, C_OUTDOOR, C_SNARK, C_NETWORK, C_COUNT
+  C_ALLERGEN, C_OUTDOOR, C_SNARK, C_NETWORK,
+#if SM_HOMEKIT
+  C_HOMEKIT,
+#endif
+  C_COUNT
 };
 #define NUM_PAGES C_COUNT
 static bool isWallPage(uint8_t page) { return page <= C_WALL_SKY; }
@@ -1853,6 +1896,9 @@ static void renderCurrentPage() {
     case C_ALLERGEN: cardAllergens(n); break;
     case C_OUTDOOR:  cardOutdoor(n);   break;
     case C_SNARK:    cardSnark(n);     break;
+#if SM_HOMEKIT
+    case C_HOMEKIT:  cardHomeKit(n);   break;
+#endif
     default:         cardNetwork(n);   break;
   }
   display.display();
@@ -2268,6 +2314,7 @@ static void processSample(unsigned long now) {
     LockGuard g;
     Telemetry &t = gTelem;
     t.valid = true;
+    t.sampleMs = millis();
     t.voc = voc; t.iaq = iaq; t.staticIaq = latestStaticIAQ; t.co2 = co2;
     t.tempF = tempF; t.hum = hum; t.pressHpa = hpa; t.gasR = gasR;
     t.compGas = latestCompGas; t.gasPct = latestGasPct; t.dVoc = vocDelta;
@@ -3807,6 +3854,25 @@ static void runGasScan() {
 // setup() / loop()
 // ══════════════════════════════════════════════════════════════
 
+#if SM_HOMEKIT
+// Called from the HomeKit and web tasks
+static void homeLinkSnapshot(HomeLinkReading& r) {
+  LockGuard g;
+  const Telemetry& t = gTelem;
+  r.valid = t.valid;
+  if (!t.valid) return;
+  r.calibrated = t.calReady;
+  r.ageMs = homeLinkAge(millis(), t.sampleMs);
+  r.iaq = t.iaq; r.co2 = t.co2; r.voc = t.voc; r.hum = t.hum; r.pressHpa = t.pressHpa;
+  r.tempC = (t.tempF - 32.0f) * 5.0f / 9.0f;
+  r.airScore = t.airScore;
+  r.quality = iaqQuality(t.iaq);
+  r.smell = t.primaryIdx < ODOR_COUNT ? odorNames[t.primaryIdx] : "";
+  r.smellConf = t.primaryConf;
+  strlcpy(r.vent, t.vent, sizeof(r.vent));
+}
+#endif
+
 void setup() {
   pinMode(BUZZER_PIN, OUTPUT);
   digitalWrite(BUZZER_PIN, LOW);
@@ -3814,8 +3880,10 @@ void setup() {
   Serial.begin(115200);
   // Always. Gating this on the USB-CDC build flags left Arduino builds
   // blocking in Serial.printf when nothing was reading the port, which froze
-  // the loop and dropped every button press.
-  Serial.setTxTimeoutMs(0);
+  // the loop and dropped every button press. Use 1 ms, not 0: core 2.0.17 counts
+  // the timeout down from this value, so 0 wraps around and the printing task
+  // hangs for good when a computer is attached but not reading.
+  Serial.setTxTimeoutMs(1);
   armButtonPins();
 
   I2C_BEGIN();
@@ -3857,7 +3925,10 @@ void setup() {
 
   smellnet_init();
   startUiTaskWatchdog();
-  Serial.println(F("SniffMaster Pro v5.0 ready"));
+#if SM_HOMEKIT
+  homeLinkStart(homeLinkSnapshot);
+#endif
+  Serial.println(F("SniffMaster Pro v5.1 ready"));
 }
 
 // Retry the BSEC subscription once if no data ever arrives
@@ -4021,7 +4092,7 @@ static void serviceHomeSensors(unsigned long now) {
 
 void loop() {
   const unsigned long now = millis();
-  Serial.setTxTimeoutMs(0);
+  Serial.setTxTimeoutMs(1);
   lastUiLoopStage = UI_STAGE_BUTTON;
   handleButton(now);
   if (gAirSampleRequest) {
